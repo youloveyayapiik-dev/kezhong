@@ -2255,50 +2255,27 @@ public class MainActivity extends Activity {
       for (int i = 0; i < items.length(); i++) {
         JSONObject item = items.optJSONObject(i);
         if (item == null) continue;
-        String text = item.optString("text", "").trim();
-        if (text.length() == 0) continue;
+        String text = item.optString("text", "").replace('\r', '\n').trim();
+        if (text.length() == 0 || text.contains("其它课程")) continue;
         int day = item.optInt("day", 0);
         if (day < 1 || day > 7) continue;
-        String section = item.optString("section", "").trim();
-        Matcher sec = Pattern.compile("(\\d+)\\s*[-~到至]\\s*(\\d+)\\s*节").matcher(text);
-        if (sec.find()) section = sec.group(1) + "-" + sec.group(2);
-        else {
-          Matcher one = Pattern.compile("(\\d+)\\s*节").matcher(text);
-          if (one.find()) section = one.group(1);
-        }
-        String weeks = "";
-        Matcher span = Pattern.compile("(\\d+\\s*[-~到至]\\s*\\d+\\s*周(?:\\s*[（(]\\s*[单双]\\s*[）)])?)").matcher(text);
-        StringBuilder weeksBuf = new StringBuilder();
-        while (span.find()) {
-          if (weeksBuf.length() > 0) weeksBuf.append(",");
-          weeksBuf.append(span.group(1));
-        }
-        Matcher single = Pattern.compile("第\\s*(\\d+)\\s*周").matcher(text);
-        while (single.find()) {
-          if (weeksBuf.length() > 0) weeksBuf.append(",");
-          weeksBuf.append(single.group(1)).append("周");
-        }
-        weeks = weeksBuf.toString();
+        String section = sectionIn(text);
+        if (section.length() == 0) section = item.optString("section", "").trim();
+        if (section.length() == 0) continue;
+        String weeks = weeksIn(text);
         String name = "";
         String room = "";
         String teacher = "";
         String[] lines = text.split("\\n");
         for (int n = 0; n < lines.length; n++) {
           String line = lines[n].replace("【调】", "").replace("[调]", "").trim();
-          if (line.length() == 0) continue;
-          if (line.contains("节") || line.contains("周") || line.matches(".*[○◎⏰📍👤].*")) continue;
-          if (line.matches(".*[A-Za-z]*\\d+[-－]\\d+.*") || line.contains("室") || line.contains("楼") || line.contains("中心")) {
-            if (room.length() == 0) room = line.replaceAll("^[📍\\s]+", "");
+          if (line.length() == 0 || isMetaLine(line)) continue;
+          if (room.length() == 0 && isRoom(line)) {
+            room = line.replaceAll("^(地点|教室)[:：]\\s*", "");
             continue;
           }
           if (name.length() == 0) name = line;
-          else if (teacher.length() == 0 && line.length() <= 8) teacher = line;
-        }
-        if (name.length() == 0) {
-          String flat = text.replace("【调】", "").replace("[调]", "").trim();
-          int cut = flat.indexOf('(');
-          if (cut < 0) cut = flat.indexOf('（');
-          name = (cut > 0 ? flat.substring(0, cut) : flat).replace('\n', ' ').trim();
+          else if (teacher.length() == 0 && line.length() <= 12) teacher = line.replaceAll("^(教师|老师)[:：]\\s*", "");
         }
         if (name.length() == 0) continue;
         if (text.contains("【调】") || text.contains("[调]")) name = name + "（调）";
@@ -2329,7 +2306,9 @@ public class MainActivity extends Activity {
       int day = row.optInt("xqj", 0);
       if (name.length() == 0 || day < 1 || day > 7) continue;
       String section = firstSchool(row, "jcor", "jc", "jcs").replace("节", "").trim();
+      if (section.length() == 0) continue;
       String[] times = schoolTimes(section, row.optString("kssj", ""), row.optString("jssj", ""));
+      if (times == null) continue;
       Model.Course course = new Model.Course();
       course.id = Store.newId();
       course.name = name;
@@ -2337,16 +2316,18 @@ public class MainActivity extends Activity {
       course.location = row.optString("cdmc", "").trim();
       course.day = day;
       course.section = section;
-      course.start = times == null ? "08:00" : times[0];
-      course.end = times == null ? "09:40" : times[1];
-      if (times != null) course.section = times[2];
+      course.start = times[0];
+      course.end = times[1];
+      if (times[2].length() > 0) course.section = times[2];
       applySchoolWeeks(course.weeks, row.optString("zcd", ""));
       list.add(course);
     }
   }
 
   private void addSchoolCourse(List<Model.Course> list, String name, String teacher, String room, int day, String section, String weeks) {
+    if (section == null || section.length() == 0) return;
     String[] times = schoolTimes(section, "", "");
+    if (times == null) return;
     Model.Course course = new Model.Course();
     course.id = Store.newId();
     course.name = name;
@@ -2354,11 +2335,51 @@ public class MainActivity extends Activity {
     course.location = room == null ? "" : room;
     course.day = day;
     course.section = section == null ? "" : section;
-    course.start = times == null ? "08:00" : times[0];
-    course.end = times == null ? "09:40" : times[1];
+    course.start = times[0];
+    course.end = times[1];
     if (times != null && times[2].length() > 0) course.section = times[2];
     applySchoolWeeks(course.weeks, weeks == null ? "" : weeks);
     list.add(course);
+  }
+
+  private boolean isMetaLine(String line) {
+    return line.contains("周数") || line.contains("节次") || line.contains("节") || line.contains("周")
+        || line.startsWith("地点") || line.startsWith("教室") || line.startsWith("教师") || line.startsWith("老师");
+  }
+
+  private boolean isRoom(String line) {
+    return line.matches(".*[A-Za-z]+\\d*[-－]\\d+.*") || line.contains("室") || line.contains("楼") || line.contains("中心")
+        || line.startsWith("Q") || line.startsWith("q");
+  }
+
+  private String sectionIn(String text) {
+    Matcher pair = Pattern.compile("(\\d+)\\s*[-~到至]\\s*(\\d+)\\s*节").matcher(text);
+    if (pair.find()) return pair.group(1) + "-" + pair.group(2);
+    Matcher labeled = Pattern.compile("节次[:：]\\s*(\\d+)\\s*[-~到至]\\s*(\\d+)").matcher(text);
+    if (labeled.find()) return labeled.group(1) + "-" + labeled.group(2);
+    Matcher one = Pattern.compile("(?:第)?\\s*(\\d+)\\s*节").matcher(text);
+    if (one.find()) return one.group(1);
+    return "";
+  }
+
+  private String weeksIn(String text) {
+    String source = text.replaceAll("\\d+\\s*[-~到至]\\s*\\d+\\s*节", " ");
+    Matcher label = Pattern.compile("周数[:：]\\s*([^\\n]+)").matcher(source);
+    if (label.find()) return label.group(1);
+    StringBuilder buf = new StringBuilder();
+    Matcher span = Pattern.compile("\\d+\\s*[-~到至]\\s*\\d+\\s*周").matcher(source);
+    while (span.find()) {
+      if (buf.length() > 0) buf.append(",");
+      buf.append(span.group());
+    }
+    Matcher single = Pattern.compile("第?\\s*\\d+\\s*周").matcher(source);
+    while (single.find()) {
+      String hit = single.group();
+      if (buf.indexOf(hit) >= 0) continue;
+      if (buf.length() > 0) buf.append(",");
+      buf.append(hit);
+    }
+    return buf.toString();
   }
 
   private String firstSchool(JSONObject row, String a, String b, String c) {
@@ -2514,7 +2535,8 @@ public class MainActivity extends Activity {
           + "if(!nodes.length) nodes=document.querySelectorAll('.kbcontent');"
           + "var items=[];"
           + "for(var i=0;i<nodes.length;i++){"
-          + "var el=nodes[i]; var td=el.closest?el.closest('td'):null; var id=td&&td.id?td.id:'';"
+          + "var el=nodes[i]; if(el.closest&&el.closest('.timetable_con')&&!el.classList.contains('timetable_con')) continue;"
+          + "var td=el.closest?el.closest('td'):null; var id=td&&td.id?td.id:'';"
           + "var day=0, section=''; var idm=/(\\d+)[-_](\\d+)/.exec(id);"
           + "if(idm && parseInt(idm[1],10)<=7){day=parseInt(idm[1],10); var from=parseInt(idm[2],10); var span=td&&td.rowSpan?td.rowSpan:1;"
           + "section=span>1?(from+'-'+(from+span-1)):String(from);}"
