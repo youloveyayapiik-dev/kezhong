@@ -3,6 +3,7 @@ package app.kezhong;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -37,6 +38,11 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -45,6 +51,8 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -1070,6 +1078,11 @@ public class MainActivity extends Activity {
     importTitle.setTypeface(Typeface.DEFAULT_BOLD);
     pad(importTitle, 4, 16, 4, 4);
     col.addView(importTitle);
+    Button school = button(tr("从教务系统读取", "Load from school"), true);
+    school.setOnClickListener(new View.OnClickListener() {
+      public void onClick(View v) { openSchool(); }
+    });
+    col.addView(school);
     Button times = button(periodSummary(), false);
     times.setOnClickListener(new View.OnClickListener() {
       public void onClick(View v) { openPeriods(); }
@@ -2155,6 +2168,191 @@ public class MainActivity extends Activity {
     if (iso < 1 || iso > 7) return "";
     return names[iso];
   }
+
+  private void openSchool() {
+    final Dialog dialog = new Dialog(this);
+    LinearLayout col = vertical(CARD);
+    TextView title = text(18, INK);
+    title.setText(tr("教务系统", "School"));
+    title.setTypeface(Typeface.DEFAULT_BOLD);
+    pad(title, 16, 14, 16, 4);
+    TextView hint = text(13, MUTED);
+    hint.setText(tr("用学号登录。看到课表后，点下面的读取。", "Sign in with your student number, then tap Read."));
+    pad(hint, 16, 0, 16, 8);
+    final WebView web = new WebView(this);
+    WebSettings settings = web.getSettings();
+    settings.setJavaScriptEnabled(true);
+    settings.setDomStorageEnabled(true);
+    settings.setUserAgentString("Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+    CookieManager cookies = CookieManager.getInstance();
+    cookies.setAcceptCookie(true);
+    cookies.setAcceptThirdPartyCookies(web, true);
+    web.setWebViewClient(new WebViewClient());
+    web.addJavascriptInterface(new Object() {
+      @JavascriptInterface
+      public void result(final String body) {
+        runOnUiThread(new Runnable() {
+          public void run() { gotSchool(body, dialog); }
+        });
+      }
+    }, "KeZhong");
+    web.loadUrl("https://zf.gdep.edu.cn/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N253508&layout=default");
+    col.addView(title);
+    col.addView(hint);
+    col.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    Button read = button(tr("读取课表", "Read timetable"), true);
+    read.setOnClickListener(new View.OnClickListener() {
+      public void onClick(View v) {
+        String url = web.getUrl() == null ? "" : web.getUrl();
+        if (!url.contains("zf.gdep.edu.cn")) {
+          toast(tr("先登录，直到这个页面回到教务课表", "Sign in until this page returns to the timetable"));
+          return;
+        }
+        web.evaluateJavascript(SCHOOL_JS, null);
+      }
+    });
+    Button close = button(tr("关闭", "Close"), false);
+    close.setOnClickListener(new View.OnClickListener() {
+      public void onClick(View v) { dialog.dismiss(); }
+    });
+    LinearLayout actions = vertical(0);
+    pad(actions, 12, 0, 12, 12);
+    actions.addView(read);
+    actions.addView(close);
+    col.addView(actions);
+    dialog.setContentView(col);
+    if (dialog.getWindow() != null) {
+      dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+    dialog.show();
+  }
+
+  private void gotSchool(String body, Dialog dialog) {
+    if (body == null || body.length() == 0 || body.startsWith("ERR") || body.indexOf("kbList") < 0) {
+      toast(tr("没读到课表。确认已经登录，并且页面上能看到课。", "No timetable yet. Sign in until the courses are visible."));
+      return;
+    }
+    List<Model.Course> found = schoolCourses(body);
+    if (found.isEmpty()) {
+      toast(tr("这个学期没有课，或学年学期没对上", "No classes for this term"));
+      return;
+    }
+    dialog.dismiss();
+    review(found, null);
+    toast(tr("读到 " + found.size() + " 节，确认后替换或追加", "Found " + found.size() + ". Replace or add them."));
+  }
+
+  private List<Model.Course> schoolCourses(String body) {
+    List<Model.Course> list = new ArrayList<Model.Course>();
+    try {
+      JSONObject root = new JSONObject(body);
+      readKb(list, root.optJSONArray("kbList"));
+      readKb(list, root.optJSONArray("sjkList"));
+    } catch (Exception ignored) {
+    }
+    return list;
+  }
+
+  private void readKb(List<Model.Course> list, JSONArray rows) {
+    if (rows == null) return;
+    for (int i = 0; i < rows.length(); i++) {
+      JSONObject row = rows.optJSONObject(i);
+      if (row == null) continue;
+      String name = row.optString("kcmc", "").trim();
+      int day = row.optInt("xqj", 0);
+      if (name.length() == 0 || day < 1 || day > 7) continue;
+      String section = row.optString("jcor", row.optString("jcs", "")).replace("节", "").trim();
+      String[] times = Model.sectionTimes(section, store.settings.periods);
+      if (times == null) times = Model.sectionTimes(section, Model.defaultPeriods());
+      Model.Course course = new Model.Course();
+      course.id = Store.newId();
+      course.name = name;
+      course.teacher = row.optString("xm", "").trim();
+      course.location = row.optString("cdmc", "").trim();
+      course.day = day;
+      course.section = section;
+      course.start = times == null ? "08:00" : times[0];
+      course.end = times == null ? "09:40" : times[1];
+      if (times != null) course.section = times[2];
+      applySchoolWeeks(course.weeks, row.optString("zcd", ""));
+      list.add(course);
+    }
+  }
+
+  private void applySchoolWeeks(Model.WeekRule rule, String raw) {
+    String text = raw == null ? "" : raw;
+    boolean odd = text.contains("单");
+    boolean even = text.contains("双");
+    text = text.replace("周", "").replace("单", "").replace("双", "").replace("(", "").replace(")", "").replace("（", "").replace("）", "");
+    java.util.TreeSet<Integer> weeks = new java.util.TreeSet<Integer>();
+    Matcher range = Pattern.compile("(\\d+)\\s*[-~到至]\\s*(\\d+)").matcher(text);
+    while (range.find()) {
+      int from = Integer.parseInt(range.group(1));
+      int to = Integer.parseInt(range.group(2));
+      if (from > to) {
+        int swap = from;
+        from = to;
+        to = swap;
+      }
+      for (int n = from; n <= to && n <= 40; n++) weeks.add(n);
+    }
+    text = range.replaceAll(" ");
+    Matcher one = Pattern.compile("\\d+").matcher(text);
+    while (one.find()) weeks.add(Integer.parseInt(one.group()));
+    if (odd || even) {
+      java.util.Iterator<Integer> it = weeks.iterator();
+      while (it.hasNext()) {
+        int n = it.next();
+        if (odd && n % 2 == 0) it.remove();
+        if (even && n % 2 == 1) it.remove();
+      }
+    }
+    if (weeks.isEmpty()) {
+      rule.kind = "all";
+      rule.from = 1;
+      rule.to = Math.max(1, store.settings.totalWeeks);
+      return;
+    }
+    int from = weeks.first();
+    int to = weeks.last();
+    if (odd && !even) {
+      rule.kind = "odd";
+      rule.from = from;
+      rule.to = to;
+      return;
+    }
+    if (even && !odd) {
+      rule.kind = "even";
+      rule.from = from;
+      rule.to = to;
+      return;
+    }
+    boolean full = weeks.size() == to - from + 1;
+    if (full) {
+      rule.kind = "all";
+      rule.from = from;
+      rule.to = to;
+      return;
+    }
+    rule.kind = "list";
+    rule.from = from;
+    rule.to = to;
+    rule.list = new int[weeks.size()];
+    int i = 0;
+    for (int n : weeks) rule.list[i++] = n;
+  }
+
+  private static final String SCHOOL_JS =
+      "(function(){try{function pick(id){var n=document.getElementById(id);return n&&n.value?n.value:'';}"
+          + "var xnm=pick('xnm'),xqm=pick('xqm');var now=new Date();var month=now.getMonth()+1;"
+          + "if(!xnm){var y=now.getFullYear();if(month<8)y--;xnm=''+y;}"
+          + "if(!xqm)xqm=(month>=2&&month<=7)?'12':'3';"
+          + "var urls=['/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N253508','/kbcx/xskbcx_cxXsKb.html?gnmkdm=N253508'];"
+          + "var last='';for(var i=0;i<urls.length;i++){var xhr=new XMLHttpRequest();xhr.open('POST',urls[i],false);"
+          + "xhr.setRequestHeader('Content-Type','application/x-www-form-urlencoded;charset=UTF-8');"
+          + "xhr.send('xnm='+encodeURIComponent(xnm)+'&xqm='+encodeURIComponent(xqm)+'&kzlx=ck');"
+          + "last=xhr.responseText||'';if(last.indexOf('kbList')>=0)break;}KeZhong.result(last);}"
+          + "catch(e){KeZhong.result('ERR '+e);}})();";
 
   private void openUrl(String url) {
     try {
