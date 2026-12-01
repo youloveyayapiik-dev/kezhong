@@ -2184,7 +2184,7 @@ public class MainActivity extends Activity {
     settings.setJavaScriptEnabled(true);
     settings.setDomStorageEnabled(true);
     settings.setUseWideViewPort(true);
-    settings.setLoadWithOverviewMode(true);
+    settings.setLoadWithOverviewMode(false);
     settings.setSupportZoom(true);
     settings.setBuiltInZoomControls(true);
     settings.setDisplayZoomControls(false);
@@ -2192,7 +2192,14 @@ public class MainActivity extends Activity {
     CookieManager cookies = CookieManager.getInstance();
     cookies.setAcceptCookie(true);
     cookies.setAcceptThirdPartyCookies(web, true);
-    web.setWebViewClient(new WebViewClient());
+    web.setWebViewClient(new WebViewClient() {
+      public void onPageFinished(WebView view, String url) {
+        view.evaluateJavascript(
+            "(function(){var s=document.getElementById('kz-wide');if(!s){s=document.createElement('style');s.id='kz-wide';document.head.appendChild(s);}"
+                + "s.textContent='html,body{min-width:1280px!important} table{min-width:1200px!important} td,th{min-width:96px!important;font-size:14px!important}';})();",
+            null);
+      }
+    });
     web.addJavascriptInterface(new Object() {
       @JavascriptInterface
       public void result(final String body) {
@@ -2276,6 +2283,11 @@ public class MainActivity extends Activity {
           }
           if (name.length() == 0) name = line;
           else if (teacher.length() == 0 && line.length() <= 12) teacher = line.replaceAll("^(教师|老师)[:：]\\s*", "");
+        }
+        if (name.length() == 0) {
+          String flat = text.replace("【调】", "").replace("[调]", " ").replace('\n', ' ');
+          Matcher cut = Pattern.compile("[（(]?\\s*\\d+\\s*[-~到至]\\s*\\d+\\s*节").matcher(flat);
+          if (cut.find() && cut.start() > 0) name = flat.substring(0, cut.start()).trim();
         }
         if (name.length() == 0) continue;
         if (text.contains("【调】") || text.contains("[调]")) name = name + "（调）";
@@ -2523,31 +2535,42 @@ public class MainActivity extends Activity {
 
   private static final String SCHOOL_JS =
       "(function(){try{"
-          + "var tables=document.querySelectorAll('table');var table=null;"
-          + "for(var t=0;t<tables.length;t++){var blob=tables[t].innerText||'';if(blob.indexOf('星期一')>=0&&blob.indexOf('节次')>=0){table=tables[t];break;}}"
-          + "if(!table){KeZhong.result('ERR notable');return;}"
-          + "var rows=table.rows;var grid=[];"
+          + "function norm(s){return (s||'').replace(/\\s/g,'');}"
+          + "function mark(table){var rows=table.rows;if(!rows||!rows.length)return;var grid=[];"
           + "for(var r=0;r<rows.length;r++){grid[r]=grid[r]||[];var col=0;"
-          + "for(var c=0;c<rows[r].cells.length;c++){while(grid[r][col])col++;"
-          + "var cell=rows[r].cells[c];var rs=cell.rowSpan||1;var cs=cell.colSpan||1;"
+          + "for(var c=0;c<rows[r].cells.length;c++){while(grid[r][col])col++;var cell=rows[r].cells[c];"
+          + "var rs=cell.rowSpan||1,cs=cell.colSpan||1;"
           + "for(var rr=0;rr<rs;rr++){grid[r+rr]=grid[r+rr]||[];for(var cc=0;cc<cs;cc++)grid[r+rr][col+cc]=cell;}"
           + "cell.setAttribute('data-kz-col',String(col));col+=cs;}}"
-          + "var dayCol={};"
-          + "for(var r=0;r<Math.min(4,grid.length);r++){var line=grid[r]||[];for(var c=0;c<line.length;c++){"
-          + "var label=(line[c].innerText||'').replace(/\\s/g,'');"
-          + "var names=['','星期一','星期二','星期三','星期四','星期五','星期六','星期日'];"
-          + "for(var d=1;d<=7;d++)if(label.indexOf(names[d])>=0)dayCol[c]=d;}}"
-          + "var nodes=table.querySelectorAll('.timetable_con');"
-          + "if(!nodes.length)nodes=table.querySelectorAll('td');"
-          + "var items=[];var seen={};"
-          + "for(var i=0;i<nodes.length;i++){var el=nodes[i];"
-          + "var td=el.closest?el.closest('td'):el;if(!td||td.tagName!='TD')continue;"
-          + "var text=(el.innerText||'').trim();if(text.indexOf('节')<0)continue;"
-          + "if(text.indexOf('星期一')>=0&&text.indexOf('节次')>=0)continue;"
-          + "var key=text+'|'+(td.getAttribute('data-kz-col')||'');if(seen[key])continue;seen[key]=1;"
-          + "var coln=parseInt(td.getAttribute('data-kz-col')||'-1',10);var day=dayCol[coln]||0;"
-          + "var section='';var m=/[（(]\\s*(\\d+)\\s*[-~到至]\\s*(\\d+)\\s*节\\s*[）)]/.exec(text);"
-          + "if(m)section=m[1]+'-'+m[2];else{var one=/[（(]\\s*(\\d+)\\s*节\\s*[）)]/.exec(text);if(one)section=one[1];}"
+          + "var dayCol={},names=['','星期一','星期二','星期三','星期四','星期五','星期六','星期日'],short=['','周一','周二','周三','周四','周五','周六','周日'];"
+          + "for(var r=0;r<grid.length;r++){var line=grid[r]||[],hits=0;"
+          + "for(var c=0;c<line.length;c++){if(!line[c])continue;var label=norm(line[c].innerText);"
+          + "for(var d=1;d<=7;d++)if(label===names[d]||label===short[d])hits++;}"
+          + "if(hits>=3){for(var c=0;c<line.length;c++){if(!line[c])continue;var label=norm(line[c].innerText);"
+          + "for(var d=1;d<=7;d++)if(label===names[d]||label===short[d])dayCol[c]=d;}break;}}"
+          + "var found=0;for(var k in dayCol)found++;"
+          + "if(found<5){var sec=-1;for(var r=0;r<Math.min(grid.length,8);r++){var line=grid[r]||[];"
+          + "for(var c=0;c<line.length;c++){if(line[c]&&norm(line[c].innerText).indexOf('节次')>=0)sec=c;}}"
+          + "if(sec>=0){for(var d=1;d<=7;d++)if(!dayCol[sec+d])dayCol[sec+d]=d;}}"
+          + "for(var r=0;r<grid.length;r++){var line=grid[r]||[];for(var c=0;c<line.length;c++){if(line[c]&&dayCol[c])line[c].setAttribute('data-kz-day',String(dayCol[c]));}}"
+          + "}"
+          + "var tables=document.querySelectorAll('table');var best=null,bestLen=1e9;"
+          + "for(var t=0;t<tables.length;t++){var blob=norm(tables[t].innerText);if(blob.indexOf('星期一')<0||blob.indexOf('节次')<0)continue;"
+          + "if(blob.length<bestLen){best=tables[t];bestLen=blob.length;}}"
+          + "if(!best){KeZhong.result('ERR notable');return;}"
+          + "for(var t=0;t<tables.length;t++)mark(tables[t]);"
+          + "function dayOf(el){var n=el;while(n){if(n.getAttribute){var v=n.getAttribute('data-kz-day');if(v)return parseInt(v,10)||0;}n=n.parentElement;}return 0;}"
+          + "var nodes=best.querySelectorAll('.timetable_con');"
+          + "if(!nodes.length)nodes=best.querySelectorAll('td');"
+          + "var items=[],seen={};"
+          + "for(var i=0;i<nodes.length;i++){var el=nodes[i];var text=(el.innerText||'').trim();"
+          + "if(text.indexOf('节')<0)continue;"
+          + "var plain=norm(text);if(plain.indexOf('星期一')>=0&&plain.indexOf('节次')>=0)continue;"
+          + "if(plain.indexOf('其它课程')>=0)continue;"
+          + "var key=plain;if(seen[key])continue;seen[key]=1;"
+          + "var day=dayOf(el);var section='';"
+          + "var m=/[（(]?\\s*(\\d+)\\s*[-~到至]\\s*(\\d+)\\s*节/.exec(text);"
+          + "if(m)section=m[1]+'-'+m[2];else{var one=/[（(]?\\s*(\\d+)\\s*节/.exec(text);if(one)section=one[1];}"
           + "items.push({day:day,section:section,text:text});}"
           + "if(items.length){KeZhong.result(JSON.stringify({dom:items}));return;}"
           + "KeZhong.result('ERR empty');"
