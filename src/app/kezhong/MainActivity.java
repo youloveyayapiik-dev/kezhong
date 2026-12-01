@@ -2183,7 +2183,12 @@ public class MainActivity extends Activity {
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setDomStorageEnabled(true);
-    settings.setUserAgentString("Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+    settings.setUseWideViewPort(true);
+    settings.setLoadWithOverviewMode(true);
+    settings.setSupportZoom(true);
+    settings.setBuiltInZoomControls(true);
+    settings.setDisplayZoomControls(false);
+    settings.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
     CookieManager cookies = CookieManager.getInstance();
     cookies.setAcceptCookie(true);
     cookies.setAcceptThirdPartyCookies(web, true);
@@ -2228,18 +2233,80 @@ public class MainActivity extends Activity {
   }
 
   private void gotSchool(String body, Dialog dialog) {
-    if (body == null || body.length() == 0 || body.startsWith("ERR") || body.indexOf("kbList") < 0) {
+    if (body == null || body.length() == 0 || body.startsWith("ERR")) {
       toast(tr("没读到课表。确认已经登录，并且页面上能看到课。", "No timetable yet. Sign in until the courses are visible."));
       return;
     }
-    List<Model.Course> found = schoolCourses(body);
+    List<Model.Course> found = body.indexOf("\"dom\"") >= 0 ? schoolFromDom(body) : schoolCourses(body);
     if (found.isEmpty()) {
-      toast(tr("这个学期没有课，或学年学期没对上", "No classes for this term"));
+      toast(tr("这一页没解析出课。把课表滑到能看见格子后再读一次。", "Couldn't read the grid. Scroll until the courses are visible, then try again."));
       return;
     }
     dialog.dismiss();
     review(found, null);
     toast(tr("读到 " + found.size() + " 节，确认后替换或追加", "Found " + found.size() + ". Replace or add them."));
+  }
+
+  private List<Model.Course> schoolFromDom(String body) {
+    List<Model.Course> list = new ArrayList<Model.Course>();
+    try {
+      JSONArray items = new JSONObject(body).optJSONArray("dom");
+      if (items == null) return list;
+      for (int i = 0; i < items.length(); i++) {
+        JSONObject item = items.optJSONObject(i);
+        if (item == null) continue;
+        String text = item.optString("text", "").trim();
+        if (text.length() == 0) continue;
+        int day = item.optInt("day", 0);
+        if (day < 1 || day > 7) continue;
+        String section = item.optString("section", "").trim();
+        Matcher sec = Pattern.compile("(\\d+)\\s*[-~到至]\\s*(\\d+)\\s*节").matcher(text);
+        if (sec.find()) section = sec.group(1) + "-" + sec.group(2);
+        else {
+          Matcher one = Pattern.compile("(\\d+)\\s*节").matcher(text);
+          if (one.find()) section = one.group(1);
+        }
+        String weeks = "";
+        Matcher span = Pattern.compile("(\\d+\\s*[-~到至]\\s*\\d+\\s*周(?:\\s*[（(]\\s*[单双]\\s*[）)])?)").matcher(text);
+        StringBuilder weeksBuf = new StringBuilder();
+        while (span.find()) {
+          if (weeksBuf.length() > 0) weeksBuf.append(",");
+          weeksBuf.append(span.group(1));
+        }
+        Matcher single = Pattern.compile("第\\s*(\\d+)\\s*周").matcher(text);
+        while (single.find()) {
+          if (weeksBuf.length() > 0) weeksBuf.append(",");
+          weeksBuf.append(single.group(1)).append("周");
+        }
+        weeks = weeksBuf.toString();
+        String name = "";
+        String room = "";
+        String teacher = "";
+        String[] lines = text.split("\\n");
+        for (int n = 0; n < lines.length; n++) {
+          String line = lines[n].replace("【调】", "").replace("[调]", "").trim();
+          if (line.length() == 0) continue;
+          if (line.contains("节") || line.contains("周") || line.matches(".*[○◎⏰📍👤].*")) continue;
+          if (line.matches(".*[A-Za-z]*\\d+[-－]\\d+.*") || line.contains("室") || line.contains("楼") || line.contains("中心")) {
+            if (room.length() == 0) room = line.replaceAll("^[📍\\s]+", "");
+            continue;
+          }
+          if (name.length() == 0) name = line;
+          else if (teacher.length() == 0 && line.length() <= 8) teacher = line;
+        }
+        if (name.length() == 0) {
+          String flat = text.replace("【调】", "").replace("[调]", "").trim();
+          int cut = flat.indexOf('(');
+          if (cut < 0) cut = flat.indexOf('（');
+          name = (cut > 0 ? flat.substring(0, cut) : flat).replace('\n', ' ').trim();
+        }
+        if (name.length() == 0) continue;
+        if (text.contains("【调】") || text.contains("[调]")) name = name + "（调）";
+        addSchoolCourse(list, name, teacher, room, day, section, weeks);
+      }
+    } catch (Exception ignored) {
+    }
+    return list;
   }
 
   private List<Model.Course> schoolCourses(String body) {
@@ -2261,9 +2328,8 @@ public class MainActivity extends Activity {
       String name = row.optString("kcmc", "").trim();
       int day = row.optInt("xqj", 0);
       if (name.length() == 0 || day < 1 || day > 7) continue;
-      String section = row.optString("jcor", row.optString("jcs", "")).replace("节", "").trim();
-      String[] times = Model.sectionTimes(section, store.settings.periods);
-      if (times == null) times = Model.sectionTimes(section, Model.defaultPeriods());
+      String section = firstSchool(row, "jcor", "jc", "jcs").replace("节", "").trim();
+      String[] times = schoolTimes(section, row.optString("kssj", ""), row.optString("jssj", ""));
       Model.Course course = new Model.Course();
       course.id = Store.newId();
       course.name = name;
@@ -2279,8 +2345,108 @@ public class MainActivity extends Activity {
     }
   }
 
+  private void addSchoolCourse(List<Model.Course> list, String name, String teacher, String room, int day, String section, String weeks) {
+    String[] times = schoolTimes(section, "", "");
+    Model.Course course = new Model.Course();
+    course.id = Store.newId();
+    course.name = name;
+    course.teacher = teacher == null ? "" : teacher;
+    course.location = room == null ? "" : room;
+    course.day = day;
+    course.section = section == null ? "" : section;
+    course.start = times == null ? "08:00" : times[0];
+    course.end = times == null ? "09:40" : times[1];
+    if (times != null && times[2].length() > 0) course.section = times[2];
+    applySchoolWeeks(course.weeks, weeks == null ? "" : weeks);
+    list.add(course);
+  }
+
+  private String firstSchool(JSONObject row, String a, String b, String c) {
+    String value = row.optString(a, "").trim();
+    if (value.length() > 0) return value;
+    value = row.optString(b, "").trim();
+    if (value.length() > 0) return value;
+    return row.optString(c, "").trim();
+  }
+
+  private String[] schoolTimes(String section, String startRaw, String endRaw) {
+    String start = clock(startRaw);
+    String end = clock(endRaw);
+    if (start.length() > 0 && end.length() > 0) {
+      return new String[] {start, end, section == null ? "" : section};
+    }
+    String[] times = Model.sectionTimes(section, store.settings.periods);
+    if (times != null) return times;
+    times = Model.sectionTimes(section, extendedPeriods());
+    if (times != null) return times;
+    return Model.sectionTimes(section, Model.defaultPeriods());
+  }
+
+  private String clock(String raw) {
+    if (raw == null) return "";
+    String text = raw.trim();
+    if (text.matches("\\d{1,2}:\\d{2}")) return text.length() == 4 ? "0" + text : text;
+    if (text.matches("\\d{3,4}")) {
+      while (text.length() < 4) text = "0" + text;
+      return text.substring(0, 2) + ":" + text.substring(2);
+    }
+    return "";
+  }
+
+  private List<Model.Period> extendedPeriods() {
+    List<Model.Period> src = store.settings.periods;
+    List<Model.Period> list = new ArrayList<Model.Period>();
+    if (src != null) list.addAll(src);
+    if (list.isEmpty()) return Model.defaultPeriods();
+    int length = 45;
+    int gap = 10;
+    int samples = 0;
+    int lengthSum = 0;
+    int gapSum = 0;
+    int gaps = 0;
+    Model.Period prev = null;
+    for (int index = 1; index <= 16; index++) {
+      Model.Period period = Model.findPeriod(list, index);
+      if (period == null) continue;
+      int a = Model.parseMinutes(period.start);
+      int b = Model.parseMinutes(period.end);
+      if (b > a) {
+        lengthSum += b - a;
+        samples++;
+      }
+      if (prev != null) {
+        int hole = a - Model.parseMinutes(prev.end);
+        if (hole > 0 && hole <= 30) {
+          gapSum += hole;
+          gaps++;
+        }
+      }
+      prev = period;
+    }
+    if (samples > 0) length = Math.max(30, lengthSum / samples);
+    if (gaps > 0) gap = Math.max(5, gapSum / gaps);
+    prev = null;
+    for (int index = 1; index <= 14; index++) {
+      Model.Period period = Model.findPeriod(list, index);
+      if (period != null) {
+        prev = period;
+        continue;
+      }
+      if (prev == null) continue;
+      int start = Model.parseMinutes(prev.end) + gap;
+      int end = start + length;
+      if (end >= 23 * 60) break;
+      Model.Period made = new Model.Period(index, Model.formatMinutes(start), Model.formatMinutes(end));
+      list.add(made);
+      prev = made;
+    }
+    return list;
+  }
+
   private void applySchoolWeeks(Model.WeekRule rule, String raw) {
     String text = raw == null ? "" : raw;
+    text = text.replaceAll("\\d+\\s*[-~到至]\\s*\\d+\\s*节", " ");
+    text = text.replaceAll("第?\\s*\\d+\\s*节", " ");
     boolean odd = text.contains("单");
     boolean even = text.contains("双");
     text = text.replace("周", "").replace("单", "").replace("双", "").replace("(", "").replace(")", "").replace("（", "").replace("）", "");
@@ -2343,7 +2509,25 @@ public class MainActivity extends Activity {
   }
 
   private static final String SCHOOL_JS =
-      "(function(){try{function pick(id){var n=document.getElementById(id);return n&&n.value?n.value:'';}"
+      "(function(){try{"
+          + "var nodes=document.querySelectorAll('.timetable_con');"
+          + "if(!nodes.length) nodes=document.querySelectorAll('.kbcontent');"
+          + "var items=[];"
+          + "for(var i=0;i<nodes.length;i++){"
+          + "var el=nodes[i]; var td=el.closest?el.closest('td'):null; var id=td&&td.id?td.id:'';"
+          + "var day=0, section=''; var idm=/(\\d+)[-_](\\d+)/.exec(id);"
+          + "if(idm && parseInt(idm[1],10)<=7){day=parseInt(idm[1],10); var from=parseInt(idm[2],10); var span=td&&td.rowSpan?td.rowSpan:1;"
+          + "section=span>1?(from+'-'+(from+span-1)):String(from);}"
+          + "if(!day && td){var table=td.closest('table'); var col=td.cellIndex||0;"
+          + "if(table&&table.rows){for(var r=0;r<Math.min(2,table.rows.length);r++){var head=table.rows[r].cells[col]; if(!head) continue;"
+          + "var label=(head.innerText||'').replace(/\\s/g,'');"
+          + "var names=['','星期一','星期二','星期三','星期四','星期五','星期六','星期日'];"
+          + "for(var d=1;d<=7;d++) if(label.indexOf(names[d])>=0) day=d; if(day) break;}}"
+          + "if(!day && col>=1 && col<=7) day=col;}"
+          + "items.push({day:day, section:section, text:(el.innerText||'').trim()});"
+          + "}"
+          + "if(items.length){KeZhong.result(JSON.stringify({dom:items})); return;}"
+          + "function pick(id){var n=document.getElementById(id);return n&&n.value?n.value:'';}"
           + "var xnm=pick('xnm'),xqm=pick('xqm');var now=new Date();var month=now.getMonth()+1;"
           + "if(!xnm){var y=now.getFullYear();if(month<8)y--;xnm=''+y;}"
           + "if(!xqm)xqm=(month>=2&&month<=7)?'12':'3';"
@@ -2351,8 +2535,8 @@ public class MainActivity extends Activity {
           + "var last='';for(var i=0;i<urls.length;i++){var xhr=new XMLHttpRequest();xhr.open('POST',urls[i],false);"
           + "xhr.setRequestHeader('Content-Type','application/x-www-form-urlencoded;charset=UTF-8');"
           + "xhr.send('xnm='+encodeURIComponent(xnm)+'&xqm='+encodeURIComponent(xqm)+'&kzlx=ck');"
-          + "last=xhr.responseText||'';if(last.indexOf('kbList')>=0)break;}KeZhong.result(last);}"
-          + "catch(e){KeZhong.result('ERR '+e);}})();";
+          + "last=xhr.responseText||'';if(last.indexOf('kbList')>=0)break;}KeZhong.result(last);"
+          + "}catch(e){KeZhong.result('ERR '+e);}})();";
 
   private void openUrl(String url) {
     try {
