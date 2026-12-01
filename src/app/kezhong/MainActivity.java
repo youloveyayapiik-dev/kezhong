@@ -2367,7 +2367,7 @@ public class MainActivity extends Activity {
     Matcher label = Pattern.compile("周数[:：]\\s*([^\\n]+)").matcher(source);
     if (label.find()) return label.group(1);
     StringBuilder buf = new StringBuilder();
-    Matcher span = Pattern.compile("\\d+\\s*[-~到至]\\s*\\d+\\s*周").matcher(source);
+    Matcher span = Pattern.compile("\\d+\\s*[-~到至]\\s*\\d+\\s*周\\s*[（(]?\\s*[单双]?\\s*[）)]?").matcher(source);
     while (span.find()) {
       if (buf.length() > 0) buf.append(",");
       buf.append(span.group());
@@ -2468,30 +2468,34 @@ public class MainActivity extends Activity {
     String text = raw == null ? "" : raw;
     text = text.replaceAll("\\d+\\s*[-~到至]\\s*\\d+\\s*节", " ");
     text = text.replaceAll("第?\\s*\\d+\\s*节", " ");
-    boolean odd = text.contains("单");
-    boolean even = text.contains("双");
-    text = text.replace("周", "").replace("单", "").replace("双", "").replace("(", "").replace(")", "").replace("（", "").replace("）", "");
     java.util.TreeSet<Integer> weeks = new java.util.TreeSet<Integer>();
-    Matcher range = Pattern.compile("(\\d+)\\s*[-~到至]\\s*(\\d+)").matcher(text);
-    while (range.find()) {
-      int from = Integer.parseInt(range.group(1));
-      int to = Integer.parseInt(range.group(2));
-      if (from > to) {
-        int swap = from;
-        from = to;
-        to = swap;
+    String[] parts = text.split("[,，、;；]+");
+    for (int p = 0; p < parts.length; p++) {
+      String part = parts[p].trim();
+      if (part.length() == 0) continue;
+      boolean odd = part.contains("单");
+      boolean even = part.contains("双");
+      Matcher range = Pattern.compile("(\\d+)\\s*[-~到至]\\s*(\\d+)").matcher(part);
+      if (range.find()) {
+        int from = Integer.parseInt(range.group(1));
+        int to = Integer.parseInt(range.group(2));
+        if (from > to) {
+          int swap = from;
+          from = to;
+          to = swap;
+        }
+        for (int n = from; n <= to && n <= 40; n++) {
+          if (odd && n % 2 == 0) continue;
+          if (even && n % 2 == 1) continue;
+          if (n >= 1) weeks.add(n);
+        }
+        continue;
       }
-      for (int n = from; n <= to && n <= 40; n++) weeks.add(n);
-    }
-    text = range.replaceAll(" ");
-    Matcher one = Pattern.compile("\\d+").matcher(text);
-    while (one.find()) weeks.add(Integer.parseInt(one.group()));
-    if (odd || even) {
-      java.util.Iterator<Integer> it = weeks.iterator();
-      while (it.hasNext()) {
-        int n = it.next();
-        if (odd && n % 2 == 0) it.remove();
-        if (even && n % 2 == 1) it.remove();
+      if (!part.contains("周") && !part.matches(".*第\\s*\\d+.*")) continue;
+      Matcher one = Pattern.compile("(\\d+)").matcher(part);
+      if (one.find()) {
+        int n = Integer.parseInt(one.group(1));
+        if (n >= 1 && n <= 40) weeks.add(n);
       }
     }
     if (weeks.isEmpty()) {
@@ -2502,18 +2506,6 @@ public class MainActivity extends Activity {
     }
     int from = weeks.first();
     int to = weeks.last();
-    if (odd && !even) {
-      rule.kind = "odd";
-      rule.from = from;
-      rule.to = to;
-      return;
-    }
-    if (even && !odd) {
-      rule.kind = "even";
-      rule.from = from;
-      rule.to = to;
-      return;
-    }
     boolean full = weeks.size() == to - from + 1;
     if (full) {
       rule.kind = "all";
@@ -2531,33 +2523,34 @@ public class MainActivity extends Activity {
 
   private static final String SCHOOL_JS =
       "(function(){try{"
-          + "var nodes=document.querySelectorAll('.timetable_con');"
-          + "if(!nodes.length) nodes=document.querySelectorAll('.kbcontent');"
-          + "var items=[];"
-          + "for(var i=0;i<nodes.length;i++){"
-          + "var el=nodes[i]; if(el.closest&&el.closest('.timetable_con')&&!el.classList.contains('timetable_con')) continue;"
-          + "var td=el.closest?el.closest('td'):null; var id=td&&td.id?td.id:'';"
-          + "var day=0, section=''; var idm=/(\\d+)[-_](\\d+)/.exec(id);"
-          + "if(idm && parseInt(idm[1],10)<=7){day=parseInt(idm[1],10); var from=parseInt(idm[2],10); var span=td&&td.rowSpan?td.rowSpan:1;"
-          + "section=span>1?(from+'-'+(from+span-1)):String(from);}"
-          + "if(!day && td){var table=td.closest('table'); var col=td.cellIndex||0;"
-          + "if(table&&table.rows){for(var r=0;r<Math.min(2,table.rows.length);r++){var head=table.rows[r].cells[col]; if(!head) continue;"
-          + "var label=(head.innerText||'').replace(/\\s/g,'');"
+          + "var tables=document.querySelectorAll('table');var table=null;"
+          + "for(var t=0;t<tables.length;t++){var blob=tables[t].innerText||'';if(blob.indexOf('星期一')>=0&&blob.indexOf('节次')>=0){table=tables[t];break;}}"
+          + "if(!table){KeZhong.result('ERR notable');return;}"
+          + "var rows=table.rows;var grid=[];"
+          + "for(var r=0;r<rows.length;r++){grid[r]=grid[r]||[];var col=0;"
+          + "for(var c=0;c<rows[r].cells.length;c++){while(grid[r][col])col++;"
+          + "var cell=rows[r].cells[c];var rs=cell.rowSpan||1;var cs=cell.colSpan||1;"
+          + "for(var rr=0;rr<rs;rr++){grid[r+rr]=grid[r+rr]||[];for(var cc=0;cc<cs;cc++)grid[r+rr][col+cc]=cell;}"
+          + "cell.setAttribute('data-kz-col',String(col));col+=cs;}}"
+          + "var dayCol={};"
+          + "for(var r=0;r<Math.min(4,grid.length);r++){var line=grid[r]||[];for(var c=0;c<line.length;c++){"
+          + "var label=(line[c].innerText||'').replace(/\\s/g,'');"
           + "var names=['','星期一','星期二','星期三','星期四','星期五','星期六','星期日'];"
-          + "for(var d=1;d<=7;d++) if(label.indexOf(names[d])>=0) day=d; if(day) break;}}"
-          + "if(!day && col>=1 && col<=7) day=col;}"
-          + "items.push({day:day, section:section, text:(el.innerText||'').trim()});"
-          + "}"
-          + "if(items.length){KeZhong.result(JSON.stringify({dom:items})); return;}"
-          + "function pick(id){var n=document.getElementById(id);return n&&n.value?n.value:'';}"
-          + "var xnm=pick('xnm'),xqm=pick('xqm');var now=new Date();var month=now.getMonth()+1;"
-          + "if(!xnm){var y=now.getFullYear();if(month<8)y--;xnm=''+y;}"
-          + "if(!xqm)xqm=(month>=2&&month<=7)?'12':'3';"
-          + "var urls=['/kbcx/xskbcx_cxXsgrkb.html?gnmkdm=N253508','/kbcx/xskbcx_cxXsKb.html?gnmkdm=N253508'];"
-          + "var last='';for(var i=0;i<urls.length;i++){var xhr=new XMLHttpRequest();xhr.open('POST',urls[i],false);"
-          + "xhr.setRequestHeader('Content-Type','application/x-www-form-urlencoded;charset=UTF-8');"
-          + "xhr.send('xnm='+encodeURIComponent(xnm)+'&xqm='+encodeURIComponent(xqm)+'&kzlx=ck');"
-          + "last=xhr.responseText||'';if(last.indexOf('kbList')>=0)break;}KeZhong.result(last);"
+          + "for(var d=1;d<=7;d++)if(label.indexOf(names[d])>=0)dayCol[c]=d;}}"
+          + "var nodes=table.querySelectorAll('.timetable_con');"
+          + "if(!nodes.length)nodes=table.querySelectorAll('td');"
+          + "var items=[];var seen={};"
+          + "for(var i=0;i<nodes.length;i++){var el=nodes[i];"
+          + "var td=el.closest?el.closest('td'):el;if(!td||td.tagName!='TD')continue;"
+          + "var text=(el.innerText||'').trim();if(text.indexOf('节')<0)continue;"
+          + "if(text.indexOf('星期一')>=0&&text.indexOf('节次')>=0)continue;"
+          + "var key=text+'|'+(td.getAttribute('data-kz-col')||'');if(seen[key])continue;seen[key]=1;"
+          + "var coln=parseInt(td.getAttribute('data-kz-col')||'-1',10);var day=dayCol[coln]||0;"
+          + "var section='';var m=/[（(]\\s*(\\d+)\\s*[-~到至]\\s*(\\d+)\\s*节\\s*[）)]/.exec(text);"
+          + "if(m)section=m[1]+'-'+m[2];else{var one=/[（(]\\s*(\\d+)\\s*节\\s*[）)]/.exec(text);if(one)section=one[1];}"
+          + "items.push({day:day,section:section,text:text});}"
+          + "if(items.length){KeZhong.result(JSON.stringify({dom:items}));return;}"
+          + "KeZhong.result('ERR empty');"
           + "}catch(e){KeZhong.result('ERR '+e);}})();";
 
   private void openUrl(String url) {
