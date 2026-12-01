@@ -2270,17 +2270,15 @@ public class MainActivity extends Activity {
         if (section.length() == 0) section = item.optString("section", "").trim();
         if (section.length() == 0) continue;
         String weeks = weeksIn(text);
+        String room = roomIn(text);
         String name = "";
-        String room = "";
         String teacher = "";
         String[] lines = text.split("\\n");
         for (int n = 0; n < lines.length; n++) {
           String line = lines[n].replace("【调】", "").replace("[调]", "").trim();
           if (line.length() == 0 || isMetaLine(line)) continue;
-          if (room.length() == 0 && isRoom(line)) {
-            room = line.replaceAll("^(地点|教室)[:：]\\s*", "");
-            continue;
-          }
+          if (room.length() > 0 && line.replace(" ", "").contains(room.replace(" ", ""))) continue;
+          if (isRoom(line)) continue;
           if (name.length() == 0) name = line;
           else if (teacher.length() == 0 && line.length() <= 12) teacher = line.replaceAll("^(教师|老师)[:：]\\s*", "");
         }
@@ -2352,6 +2350,17 @@ public class MainActivity extends Activity {
     if (times != null && times[2].length() > 0) course.section = times[2];
     applySchoolWeeks(course.weeks, weeks == null ? "" : weeks);
     list.add(course);
+  }
+
+  private String roomIn(String text) {
+    String flat = text.replace("\n", "").replace("\r", "").replace(" ", "").replace("\u00a0", "");
+    flat = flat.replace('－', '-').replace('—', '-').replace('–', '-').replace('‐', '-').replace('‑', '-');
+    Matcher room = Pattern.compile("Q\\d*-\\d+").matcher(flat);
+    if (room.find()) return room.group();
+    if (flat.contains("学生活动中心")) return "Q-学生活动中心";
+    Matcher other = Pattern.compile("[A-Za-z]{1,6}\\d*-\\d+").matcher(flat);
+    if (other.find()) return other.group();
+    return "";
   }
 
   private boolean isMetaLine(String line) {
@@ -2564,6 +2573,8 @@ public class MainActivity extends Activity {
           + "if(!nodes.length)nodes=best.querySelectorAll('td');"
           + "var items=[],seen={};"
           + "for(var i=0;i<nodes.length;i++){var el=nodes[i];var text=(el.innerText||'').trim();"
+          + "if(text.indexOf('Q')<0&&text.indexOf('活动中心')<0){var td=el.closest?el.closest('td'):null;"
+          + "if(td){var more=(td.innerText||'').trim();if((more.indexOf('Q')>=0||more.indexOf('活动中心')>=0)&&more.length-text.length<48)text=more;}}"
           + "if(text.indexOf('节')<0)continue;"
           + "var plain=norm(text);if(plain.indexOf('星期一')>=0&&plain.indexOf('节次')>=0)continue;"
           + "if(plain.indexOf('其它课程')>=0)continue;"
