@@ -2177,27 +2177,41 @@ public class MainActivity extends Activity {
     title.setTypeface(Typeface.DEFAULT_BOLD);
     pad(title, 16, 14, 16, 4);
     TextView hint = text(13, MUTED);
-    hint.setText(tr("用学号登录。看到课表后，点下面的读取。", "Sign in with your student number, then tap Read."));
+    hint.setText(tr("用学号登录。登录框可以上下滑动，看到课表后再点读取。", "Sign in, scroll if needed, then tap Read."));
     pad(hint, 16, 0, 16, 8);
     final WebView web = new WebView(this);
     WebSettings settings = web.getSettings();
     settings.setJavaScriptEnabled(true);
     settings.setDomStorageEnabled(true);
     settings.setUseWideViewPort(true);
-    settings.setLoadWithOverviewMode(false);
+    settings.setLoadWithOverviewMode(true);
     settings.setSupportZoom(true);
     settings.setBuiltInZoomControls(true);
     settings.setDisplayZoomControls(false);
-    settings.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+    settings.setUserAgentString("Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
     CookieManager cookies = CookieManager.getInstance();
     cookies.setAcceptCookie(true);
     cookies.setAcceptThirdPartyCookies(web, true);
+    web.setVerticalScrollBarEnabled(true);
+    web.setHorizontalScrollBarEnabled(true);
+    web.setFocusable(true);
+    web.setFocusableInTouchMode(true);
+    web.setOnTouchListener(new View.OnTouchListener() {
+      public boolean onTouch(View v, android.view.MotionEvent event) {
+        if (event.getAction() == android.view.MotionEvent.ACTION_DOWN && v.getParent() != null) {
+          v.getParent().requestDisallowInterceptTouchEvent(true);
+        }
+        return false;
+      }
+    });
     web.setWebViewClient(new WebViewClient() {
       public void onPageFinished(WebView view, String url) {
-        view.evaluateJavascript(
-            "(function(){var s=document.getElementById('kz-wide');if(!s){s=document.createElement('style');s.id='kz-wide';document.head.appendChild(s);}"
-                + "s.textContent='html,body{min-width:1280px!important} table{min-width:1200px!important} td,th{min-width:96px!important;font-size:14px!important}';})();",
-            null);
+        if (url != null && url.contains("kbcx")) {
+          view.evaluateJavascript(
+              "(function(){var s=document.getElementById('kz-wide');if(!s){s=document.createElement('style');s.id='kz-wide';document.head.appendChild(s);}"
+                  + "s.textContent='table{min-width:980px}';})();",
+              null);
+        }
       }
     });
     web.addJavascriptInterface(new Object() {
